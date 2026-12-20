@@ -64,7 +64,7 @@ pub const Task = struct {
         try self.transition(.waiting);
     }
 
-    pub fn resume(self: *Task) error{InvalidTransition}!void {
+    pub fn unpause(self: *Task) error{InvalidTransition}!void {
         if (self.state != .waiting) return error.InvalidTransition;
         try self.transition(.running);
     }
@@ -120,7 +120,7 @@ test "pause, resume and cancel follow the lifecycle" {
     var t: Task = .{ .state = .running };
     try t.pause();
     try std.testing.expectEqual(State.waiting, t.state);
-    try t.resume();
+    try t.unpause();
     try std.testing.expectEqual(State.running, t.state);
     try t.cancel();
     try std.testing.expectEqual(State.stopped, t.state);

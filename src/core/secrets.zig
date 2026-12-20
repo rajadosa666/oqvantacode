@@ -5,8 +5,13 @@ const std = @import("std");
 pub const dir_name = ".oqvanta";
 pub const file_name = "api_key";
 
-// shortcut: relies on POSIX permission bits; add a keychain/Windows path before shipping other OSes.
-pub fn saveApiKey(gpa: std.mem.Allocator, io: std.Io, workspace: []const u8, key: []const u8) !void {
+// shortcut: POSIX permission bits only; add a keychain path for other OSes.
+pub fn saveApiKey(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    workspace: []const u8,
+    key: []const u8,
+) !void {
     const cwd = std.Io.Dir.cwd();
     const dir_path = try std.fs.path.join(gpa, &.{ workspace, dir_name });
     defer gpa.free(dir_path);

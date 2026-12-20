@@ -34,7 +34,7 @@ test "store round-trips sessions with evidence" {
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
 
-    const sessions = [_]Session{
+    var sessions = [_]Session{
         .{ .id = 1, .kind = .tui },
         .{
             .id = 2,

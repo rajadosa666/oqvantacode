@@ -53,6 +53,10 @@ pub fn runPrompt(
         .api_key = config.api_key,
         .model = config.model,
     }, &messages, &ctx, StreamCtx.onChunk);
+
+    // The answer is ready for the developer to review; verification stays separate.
+    try task.transition(.review);
+    try sink.on_state(sink.context, task.state);
 }
 
 const TestServer = struct {
@@ -125,7 +129,7 @@ test "runPrompt streams deltas into the sink and marks running" {
 
     try std.testing.expectEqualStrings("Hi", collector.text.items);
     try std.testing.expect(collector.running_seen);
-    try std.testing.expectEqual(task_mod.State.running, task.state);
+    try std.testing.expectEqual(task_mod.State.review, task.state);
     try std.testing.expect(!collector.attention_seen);
 
     try future.await(io);

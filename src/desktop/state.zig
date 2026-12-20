@@ -4,6 +4,8 @@ const std = @import("std");
 const oqvanta = @import("oqvanta");
 
 pub const Panel = enum { workspace, timeline, plan, diff };
+const frames = [_][]const u8{ "|", "/", "-", "\\" };
+
 pub const EntryKind = enum { prompt, assistant, tool, output, check, info };
 pub const max_timeline = 64;
 pub const max_entry_bytes = 160;
@@ -27,6 +29,25 @@ pub const ViewState = struct {
 
     timeline: [max_timeline]Entry = undefined,
     timeline_len: usize = 0,
+    frame: usize = 0,
+
+    pub fn working(self: *const ViewState) bool {
+        return self.task.state == .running or self.task.state == .checking;
+    }
+
+    pub fn animating(self: *const ViewState) bool {
+        return !self.reduce_motion and self.working();
+    }
+
+    pub fn tick(self: *ViewState) void {
+        if (self.animating()) self.frame +%= 1;
+    }
+
+    pub fn spinText(self: *ViewState) []const u8 {
+        if (self.reduce_motion or !self.working()) return "|";
+        self.frame +%= 1;
+        return frames[self.frame % frames.len];
+    }
 
     pub fn showPanel(self: *ViewState, panel: Panel) void {
         self.panel = panel;
@@ -128,4 +149,18 @@ test "streamed deltas fill the desktop timeline" {
     try sink.on_delta(sink.context, "lo");
     try std.testing.expectEqual(@as(usize, 1), s.timeline_len);
     try std.testing.expectEqualStrings("Hello", s.timeline[0].text());
+}
+
+test "desktop waiting spinner respects reduce motion" {
+    var s: ViewState = .{};
+    try std.testing.expect(s.animating());
+    const first = s.spinText();
+    const second = s.spinText();
+    try std.testing.expect(!std.mem.eql(u8, first, second));
+
+    s.toggleMotion();
+    try std.testing.expect(!s.animating());
+    try std.testing.expectEqualStrings("|", s.spinText());
+    s.tick();
+    try std.testing.expectEqualStrings("|", s.spinText());
 }

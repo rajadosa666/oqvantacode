@@ -1,5 +1,6 @@
 const std = @import("std");
 const vaxis = @import("vaxis");
+const oqvanta = @import("oqvanta");
 const app_mod = @import("app.zig");
 const App = app_mod.App;
 
@@ -15,6 +16,10 @@ pub const panic = vaxis.panic_handler;
 fn mapKey(key: vaxis.Key) app_mod.Action {
     if (key.matches('q', .{}) or key.matches('c', .{ .ctrl = true })) return .quit;
     if (key.matches(vaxis.Key.tab, .{})) return .next_panel;
+    if (key.matches('i', .{})) return .start_prompt;
+    if (key.matches('e', .{})) return .start_endpoint;
+    if (key.matches('l', .{})) return .start_model;
+    if (key.matches('k', .{})) return .start_api_key;
     if (key.matches('p', .{})) return .pause;
     if (key.matches('r', .{})) return .unpause;
     if (key.matches('s', .{})) return .cancel;
@@ -28,6 +33,23 @@ fn mapKey(key: vaxis.Key) app_mod.Action {
 fn printRow(win: vaxis.Window, row: u16, footer_row: u16, text: []const u8) void {
     if (row >= footer_row) return;
     _ = win.printSegment(.{ .text = text }, .{ .row_offset = row, .wrap = .none });
+}
+
+fn runPromptBlocking(io: std.Io, alloc: std.mem.Allocator, app: *App) void {
+    if (!app.providerConfigured()) {
+        app.pushEntry(.info, "provider not configured: e endpoint, l model, k key");
+        return;
+    }
+    // shortcut: prompt runs synchronously, so the UI waits for the stream;
+    // move it to background work once App state is thread-safe.
+    if (app.task.state != .queued) app.task = .{};
+    oqvanta.runtime.runPrompt(alloc, io, &app.task, .{
+        .endpoint = app.endpoint(),
+        .api_key = app.apiKey(),
+        .model = app.modelName(),
+    }, app.lastPrompt(), app.sink()) catch |err| {
+        app.pushEntry(.info, @errorName(err));
+    };
 }
 
 fn draw(vx: *vaxis.Vaxis, app: *const App) !void {
@@ -49,7 +71,17 @@ fn draw(vx: *vaxis.Vaxis, app: *const App) !void {
         );
     _ = win.printSegment(.{ .text = head }, .{ .row_offset = 0, .wrap = .none });
 
-    if (app.question) |q| {
+    if (app.input_mode != .none) {
+        var ibuf: [600]u8 = undefined;
+        const line = switch (app.input_mode) {
+            .prompt => try std.fmt.bufPrint(&ibuf, "Prompt> {s}", .{app.inputBuf()}),
+            .endpoint => try std.fmt.bufPrint(&ibuf, "Endpoint> {s}", .{app.inputBuf()}),
+            .model => try std.fmt.bufPrint(&ibuf, "Model> {s}", .{app.inputBuf()}),
+            .api_key => try std.fmt.bufPrint(&ibuf, "API key> <hidden, {d} chars>", .{app.inputBuf().len}),
+            .none => unreachable,
+        };
+        if (win.height > 1) _ = win.printSegment(.{ .text = line }, .{ .row_offset = 1, .wrap = .none });
+    } else if (app.question) |q| {
         var qbuf: [256]u8 = undefined;
         const qline = try std.fmt.bufPrint(&qbuf, "Clarification: {s}", .{q.prompt});
         if (win.height > 1) _ = win.printSegment(.{ .text = qline }, .{ .row_offset = 1, .wrap = .none });
@@ -61,13 +93,16 @@ fn draw(vx: *vaxis.Vaxis, app: *const App) !void {
     if (app.show_help) {
         const help = [_][]const u8{
             "Keys:",
-            "  q      quit",
-            "  Tab    next panel",
-            "  p/r    pause / resume",
-            "  s      stop task",
-            "  a/d    approve / deny approval",
-            "  m      toggle reduce motion",
-            "  ?      close help",
+            "  q          quit",
+            "  Tab        next panel",
+            "  i          prompt",
+            "  e/l/k      endpoint / model / API key",
+            "  Enter/Esc  submit / cancel input",
+            "  p/r        pause / resume",
+            "  s          stop task",
+            "  a/d        approve / deny approval",
+            "  m          toggle reduce motion",
+            "  ?          close help",
         };
         for (help, 0..) |line, i| {
             printRow(win, body_top + @as(u16, @intCast(i)), footer_row, line);
@@ -80,11 +115,21 @@ fn draw(vx: *vaxis.Vaxis, app: *const App) !void {
             else
                 "Session: none";
             printRow(win, body_top, footer_row, session_line);
-            const model_line = if (app.model) |model|
-                try std.fmt.bufPrint(&buf, "Model: {s}", .{model})
+
+            const endpoint_line = if (app.endpoint().len > 0)
+                try std.fmt.bufPrint(&buf, "Endpoint: {s}", .{app.endpoint()})
             else
-                "Model: not configured (setup via chat is next)";
-            printRow(win, body_top + 1, footer_row, model_line);
+                "Endpoint: not configured (press e)";
+            printRow(win, body_top + 1, footer_row, endpoint_line);
+
+            const model_line = if (app.modelName().len > 0)
+                try std.fmt.bufPrint(&buf, "Model: {s}", .{app.modelName()})
+            else
+                "Model: not configured (press l)";
+            printRow(win, body_top + 2, footer_row, model_line);
+
+            const key_line = if (app.apiKey().len > 0) "API key: configured (hidden)" else "API key: not configured (press k)";
+            printRow(win, body_top + 3, footer_row, key_line);
         },
         .timeline => {
             if (app.timeline_len == 0) {
@@ -114,7 +159,7 @@ fn draw(vx: *vaxis.Vaxis, app: *const App) !void {
 
     if (win.height > 0) {
         _ = win.printSegment(.{
-            .text = "q quit  Tab panel  p pause  r resume  s stop  a approve  d deny  m motion  ? help",
+            .text = "q quit  Tab panel  i prompt  e/l/k provider  p/r pause/resume  s stop  a/d approve/deny  m motion  ? help",
         }, .{ .row_offset = win.height - 1, .wrap = .none });
     }
 }
@@ -124,10 +169,23 @@ fn handleEvent(
     app: *App,
     vx: *vaxis.Vaxis,
     alloc: std.mem.Allocator,
+    io: std.Io,
     tty_writer: *std.Io.Writer,
 ) !bool {
     switch (event) {
         .key_press => |key| {
+            if (app.input_mode != .none) {
+                if (key.matches(vaxis.Key.escape, .{})) {
+                    app.cancelInput();
+                } else if (key.matches(vaxis.Key.enter, .{})) {
+                    if (app.submit() == .prompt_ready) runPromptBlocking(io, alloc, app);
+                } else if (key.matches(vaxis.Key.backspace, .{})) {
+                    app.backspace();
+                } else if (!key.mods.ctrl and !key.mods.alt and key.codepoint >= 32 and key.codepoint <= 126) {
+                    app.inputChar(@intCast(key.codepoint));
+                }
+                return true;
+            }
             const action = mapKey(key);
             if (action == .quit) return false;
             app.apply(action);
@@ -160,7 +218,7 @@ pub fn main(init: std.process.Init) !void {
     var dirty = true;
     while (running) {
         while (try loop.tryEvent()) |event| {
-            running = try handleEvent(event, &app, &vx, alloc, tty.writer());
+            running = try handleEvent(event, &app, &vx, alloc, io, tty.writer());
             if (!running) break;
             dirty = true;
         }
@@ -184,7 +242,7 @@ pub fn main(init: std.process.Init) !void {
         } else {
             // No animation: block until a key or resize, then redraw once.
             const event = try loop.nextEvent();
-            running = try handleEvent(event, &app, &vx, alloc, tty.writer());
+            running = try handleEvent(event, &app, &vx, alloc, io, tty.writer());
             dirty = true;
         }
     }

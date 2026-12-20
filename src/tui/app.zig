@@ -17,7 +17,14 @@ pub const Action = enum {
     deny,
     toggle_help,
     toggle_motion,
+    start_prompt,
+    start_endpoint,
+    start_model,
+    start_api_key,
 };
+
+pub const InputMode = enum { none, prompt, endpoint, model, api_key };
+pub const SubmitResult = enum { ignored, prompt_ready, config_updated };
 
 pub const EntryKind = enum { prompt, assistant, tool, output, check, info };
 
@@ -56,6 +63,18 @@ pub const App = struct {
     question: ?oqvanta.clarify.Question = null,
     clarification_status: enum { none, answered, invalid } = .none,
 
+    input_mode: InputMode = .none,
+    input_buf: [512]u8 = undefined,
+    input_len: usize = 0,
+    endpoint_buf: [256]u8 = undefined,
+    endpoint_len: usize = 0,
+    model_buf: [128]u8 = undefined,
+    model_len: usize = 0,
+    api_key_buf: [256]u8 = undefined,
+    api_key_len: usize = 0,
+    last_prompt_buf: [512]u8 = undefined,
+    last_prompt_len: usize = 0,
+
     pub fn apply(self: *App, action: Action) void {
         switch (action) {
             .none, .quit => {},
@@ -72,8 +91,110 @@ pub const App = struct {
             .deny => if (self.task.state == .approval) self.task.transition(.attention) catch {},
             .toggle_help => self.show_help = !self.show_help,
             .toggle_motion => self.reduce_motion = !self.reduce_motion,
+            .start_prompt => self.startInput(.prompt),
+            .start_endpoint => self.startInput(.endpoint),
+            .start_model => self.startInput(.model),
+            .start_api_key => self.startInput(.api_key),
         }
         self.noteActivity();
+    }
+
+    pub fn inputBuf(self: *const App) []const u8 {
+        return self.input_buf[0..self.input_len];
+    }
+
+    pub fn endpoint(self: *const App) []const u8 {
+        return self.endpoint_buf[0..self.endpoint_len];
+    }
+
+    pub fn modelName(self: *const App) []const u8 {
+        return self.model_buf[0..self.model_len];
+    }
+
+    pub fn apiKey(self: *const App) []const u8 {
+        return self.api_key_buf[0..self.api_key_len];
+    }
+
+    pub fn lastPrompt(self: *const App) []const u8 {
+        return self.last_prompt_buf[0..self.last_prompt_len];
+    }
+
+    pub fn providerConfigured(self: *const App) bool {
+        return self.endpoint().len > 0 and self.modelName().len > 0 and self.apiKey().len > 0;
+    }
+
+    /// Opens the inline editor. Existing values are prefilled except the API key.
+    pub fn startInput(self: *App, mode: InputMode) void {
+        self.input_mode = mode;
+        const existing: []const u8 = switch (mode) {
+            .none, .api_key => "",
+            .prompt => "",
+            .endpoint => self.endpoint(),
+            .model => self.modelName(),
+        };
+        const n = @min(existing.len, self.input_buf.len);
+        @memcpy(self.input_buf[0..n], existing[0..n]);
+        self.input_len = n;
+    }
+
+    pub fn inputChar(self: *App, c: u8) void {
+        if (self.input_mode == .none) return;
+        if (self.input_len == self.input_buf.len) return;
+        self.input_buf[self.input_len] = c;
+        self.input_len += 1;
+        self.noteActivity();
+    }
+
+    pub fn backspace(self: *App) void {
+        if (self.input_mode == .none or self.input_len == 0) return;
+        self.input_len -= 1;
+        self.input_buf[self.input_len] = 0;
+    }
+
+    pub fn cancelInput(self: *App) void {
+        self.input_mode = .none;
+        self.input_len = 0;
+        // Clear the scratch buffer so a cancelled secret does not linger.
+        @memset(&self.input_buf, 0);
+    }
+
+    pub fn submit(self: *App) SubmitResult {
+        const result: SubmitResult = switch (self.input_mode) {
+            .none => .ignored,
+            .prompt => blk: {
+                const text = self.inputBuf();
+                if (text.len == 0) break :blk .ignored;
+                const n = @min(text.len, self.last_prompt_buf.len);
+                @memcpy(self.last_prompt_buf[0..n], text[0..n]);
+                self.last_prompt_len = n;
+                self.pushEntry(.prompt, text);
+                break :blk .prompt_ready;
+            },
+            .endpoint => blk: {
+                const n = @min(self.input_len, self.endpoint_buf.len);
+                @memcpy(self.endpoint_buf[0..n], self.input_buf[0..n]);
+                self.endpoint_len = n;
+                break :blk .config_updated;
+            },
+            .model => blk: {
+                const n = @min(self.input_len, self.model_buf.len);
+                @memcpy(self.model_buf[0..n], self.input_buf[0..n]);
+                self.model_len = n;
+                self.model = self.modelName();
+                break :blk .config_updated;
+            },
+            .api_key => blk: {
+                const n = @min(self.input_len, self.api_key_buf.len);
+                @memcpy(self.api_key_buf[0..n], self.input_buf[0..n]);
+                self.api_key_len = n;
+                break :blk .config_updated;
+            },
+        };
+        self.input_mode = .none;
+        @memset(&self.input_buf, 0);
+        self.input_len = 0;
+        self.noteActivity();
+        return result;
     }
 
     fn working(self: *const App) bool {
@@ -268,4 +389,42 @@ test "clarification answers validate through core" {
     app.answer(.{ .choices = &.{1} });
     try std.testing.expect(app.question == null);
     try std.testing.expectEqual(@as(@TypeOf(app.clarification_status), .answered), app.clarification_status);
+}
+
+test "prompt input submits text and records it in the timeline" {
+    var app: App = .{};
+    app.startInput(.prompt);
+    for ("fix it") |ch| app.inputChar(ch);
+    try std.testing.expectEqual(SubmitResult.prompt_ready, app.submit());
+    try std.testing.expectEqualStrings("fix it", app.lastPrompt());
+    try std.testing.expectEqualStrings("fix it", app.timeline[0].text());
+    try std.testing.expectEqual(InputMode.none, app.input_mode);
+}
+
+test "provider config edits and requires all three fields" {
+    var app: App = .{};
+    try std.testing.expect(!app.providerConfigured());
+
+    app.startInput(.endpoint);
+    for ("https://x/v1") |ch| app.inputChar(ch);
+    try std.testing.expectEqual(SubmitResult.config_updated, app.submit());
+
+    app.startInput(.model);
+    for ("m") |ch| app.inputChar(ch);
+    try std.testing.expectEqual(SubmitResult.config_updated, app.submit());
+    try std.testing.expect(!app.providerConfigured());
+
+    app.startInput(.api_key);
+    for ("sk-test") |ch| app.inputChar(ch);
+    try std.testing.expectEqual(SubmitResult.config_updated, app.submit());
+    try std.testing.expect(app.providerConfigured());
+    try std.testing.expectEqualStrings("https://x/v1", app.endpoint());
+    try std.testing.expectEqualStrings("m", app.modelName());
+    try std.testing.expectEqualStrings("sk-test", app.apiKey());
+
+    // The key editor never prefills the existing secret.
+    app.startInput(.api_key);
+    try std.testing.expectEqualStrings("", app.inputBuf());
+    app.cancelInput();
+    try std.testing.expectEqualStrings("sk-test", app.apiKey());
 }

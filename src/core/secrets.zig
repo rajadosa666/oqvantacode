@@ -22,7 +22,7 @@ pub fn saveApiKey(
     try cwd.writeFile(io, .{
         .sub_path = path,
         .data = key,
-        .flags = .{ .permissions = @enumFromInt(0o600), .truncate = true },
+        .flags = .{ .permissions = @fromBackingInt(@intCast(0o600)), .truncate = true },
     });
 }
 

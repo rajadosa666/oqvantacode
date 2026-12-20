@@ -330,7 +330,7 @@ test "runPromptWithTools executes a shell call and returns the final text" {
 
     var server_ctx: TestToolServer = .{ .io = io, .listener = &listener };
     var future = io.async(TestToolServer.serve, .{&server_ctx});
-    defer _ = future.cancel(io);
+    defer _ = future.cancel(io) catch {};
 
     var collector: Collector = .{};
     defer collector.text.deinit(gpa);

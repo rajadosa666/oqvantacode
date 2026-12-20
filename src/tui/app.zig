@@ -1,9 +1,10 @@
-//! Pure TUI state: panels, key actions and task controls. Drawing lives in main.zig.
+//! Pure TUI state: panels, key actions, task controls and activity timing.
+//! Drawing lives in main.zig.
 
 const std = @import("std");
 const oqvanta = @import("oqvanta");
 
-pub const Panel = enum { workspace, timeline, plan };
+pub const Panel = enum { workspace, timeline, plan, diff };
 
 pub const Action = enum {
     none,
@@ -18,7 +19,19 @@ pub const Action = enum {
     toggle_motion,
 };
 
+pub const EntryKind = enum { prompt, tool, output, check, info };
+
+pub const max_timeline = 64;
+
+pub const Entry = struct {
+    kind: EntryKind,
+    text: []const u8,
+};
+
 const frames = [_][]const u8{ "|", "/", "-", "\\" };
+
+/// Notice threshold when a task produces no output. Not a timeout.
+pub const idle_notice_ms: u32 = 30_000;
 
 pub const App = struct {
     task: oqvanta.task.Task = .{ .state = .running },
@@ -26,6 +39,13 @@ pub const App = struct {
     show_help: bool = false,
     reduce_motion: bool = false,
     frame: usize = 0,
+    idle_ms: u32 = 0,
+
+    timeline: [max_timeline]Entry = undefined,
+    timeline_len: usize = 0,
+    session_kind: ?oqvanta.protocol.SessionKind = null,
+    model: ?[]const u8 = null,
+    diff_summary: ?[]const u8 = null,
 
     question: ?oqvanta.clarify.Question = null,
     clarification_status: enum { none, answered, invalid } = .none,
@@ -36,7 +56,8 @@ pub const App = struct {
             .next_panel => self.panel = switch (self.panel) {
                 .workspace => .timeline,
                 .timeline => .plan,
-                .plan => .workspace,
+                .plan => .diff,
+                .diff => .workspace,
             },
             .pause => self.task.pause() catch {},
             .unpause => self.task.unpause() catch {},
@@ -46,11 +67,26 @@ pub const App = struct {
             .toggle_help => self.show_help = !self.show_help,
             .toggle_motion => self.reduce_motion = !self.reduce_motion,
         }
+        self.noteActivity();
     }
 
-    /// Advances animation only when motion is allowed.
-    pub fn tick(self: *App) void {
-        if (!self.reduce_motion) self.frame +%= 1;
+    fn working(self: *const App) bool {
+        return self.task.state == .running or self.task.state == .checking;
+    }
+
+    /// True when the spinner should advance and the loop should redraw on a timer.
+    pub fn animating(self: *const App) bool {
+        return !self.reduce_motion and self.working();
+    }
+
+    pub fn tick(self: *App, elapsed_ms: u32) void {
+        if (self.working()) self.idle_ms +|= elapsed_ms;
+        if (self.animating()) self.frame +%= 1;
+    }
+
+    /// No output for 30 seconds while working: show a quiet notice, never stop.
+    pub fn stalled(self: *const App) bool {
+        return self.working() and self.idle_ms >= idle_notice_ms;
     }
 
     pub fn spinner(self: *const App) []const u8 {
@@ -72,9 +108,22 @@ pub const App = struct {
         };
     }
 
+    fn noteActivity(self: *App) void {
+        self.idle_ms = 0;
+    }
+
+    /// Adds a timeline entry. `text` must outlive the app. Bounded at max_timeline.
+    pub fn pushEntry(self: *App, kind: EntryKind, text: []const u8) void {
+        if (self.timeline_len == max_timeline) return;
+        self.timeline[self.timeline_len] = .{ .kind = kind, .text = text };
+        self.timeline_len += 1;
+        self.noteActivity();
+    }
+
     pub fn ask(self: *App, question: oqvanta.clarify.Question) void {
         self.question = question;
         self.clarification_status = .none;
+        self.noteActivity();
     }
 
     /// Validates an answer through the core clarification rules and clears the panel.
@@ -86,16 +135,19 @@ pub const App = struct {
         }
         self.question = null;
         self.clarification_status = .answered;
+        self.noteActivity();
     }
 };
 
-test "Tab cycles the three panels" {
+test "Tab cycles the four panels" {
     var app: App = .{};
     try std.testing.expectEqual(Panel.workspace, app.panel);
     app.apply(.next_panel);
     try std.testing.expectEqual(Panel.timeline, app.panel);
     app.apply(.next_panel);
     try std.testing.expectEqual(Panel.plan, app.panel);
+    app.apply(.next_panel);
+    try std.testing.expectEqual(Panel.diff, app.panel);
     app.apply(.next_panel);
     try std.testing.expectEqual(Panel.workspace, app.panel);
 }
@@ -124,15 +176,40 @@ test "approve and deny only act on approval" {
 test "reduce motion keeps the spinner still" {
     var app: App = .{};
     const before = app.spinner();
-    app.tick();
+    app.tick(80);
     try std.testing.expect(!std.mem.eql(u8, before, app.spinner()));
 
     app.apply(.toggle_motion);
     const still = app.spinner();
-    app.tick();
-    app.tick();
+    app.tick(80);
+    app.tick(80);
     try std.testing.expectEqualStrings("|", app.spinner());
     try std.testing.expectEqualStrings(still, app.spinner());
+    try std.testing.expect(!app.animating());
+}
+
+test "timeline appends and caps entries" {
+    var app: App = .{};
+    app.pushEntry(.prompt, "fix the failing test");
+    app.pushEntry(.tool, "shell: zig build test");
+    try std.testing.expectEqual(@as(usize, 2), app.timeline_len);
+    try std.testing.expectEqualStrings("shell: zig build test", app.timeline[1].text);
+
+    var i: usize = 0;
+    while (i < max_timeline + 5) : (i += 1) app.pushEntry(.info, "x");
+    try std.testing.expectEqual(@as(usize, max_timeline), app.timeline_len);
+}
+
+test "idle notice appears after 30 seconds and resets on activity" {
+    var app: App = .{};
+    var elapsed: u32 = 0;
+    while (elapsed < idle_notice_ms - 80) : (elapsed += 80) app.tick(80);
+    try std.testing.expect(!app.stalled());
+    app.tick(160);
+    try std.testing.expect(app.stalled());
+
+    app.pushEntry(.output, "tool finished");
+    try std.testing.expect(!app.stalled());
 }
 
 test "clarification answers validate through core" {

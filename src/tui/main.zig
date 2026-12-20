@@ -92,7 +92,7 @@ fn draw(vx: *vaxis.Vaxis, app: *const App) !void {
             } else {
                 for (app.timeline[0..app.timeline_len], 0..) |entry, i| {
                     var buf: [256]u8 = undefined;
-                    const line = try std.fmt.bufPrint(&buf, "[{s}] {s}", .{ @tagName(entry.kind), entry.text });
+                    const line = try std.fmt.bufPrint(&buf, "[{s}] {s}", .{ @tagName(entry.kind), entry.text() });
                     printRow(win, body_top + @as(u16, @intCast(i)), footer_row, line);
                 }
             }

@@ -19,13 +19,19 @@ pub const Action = enum {
     toggle_motion,
 };
 
-pub const EntryKind = enum { prompt, tool, output, check, info };
+pub const EntryKind = enum { prompt, assistant, tool, output, check, info };
 
 pub const max_timeline = 64;
+pub const max_entry_bytes = 160;
 
 pub const Entry = struct {
     kind: EntryKind,
-    text: []const u8,
+    len: usize = 0,
+    buf: [max_entry_bytes]u8 = undefined,
+
+    pub fn text(self: *const Entry) []const u8 {
+        return self.buf[0..self.len];
+    }
 };
 
 const frames = [_][]const u8{ "|", "/", "-", "\\" };
@@ -112,12 +118,43 @@ pub const App = struct {
         self.idle_ms = 0;
     }
 
-    /// Adds a timeline entry. `text` must outlive the app. Bounded at max_timeline.
-    pub fn pushEntry(self: *App, kind: EntryKind, text: []const u8) void {
+    /// Adds a timeline entry, copying up to max_entry_bytes. Bounded at max_timeline.
+    pub fn pushEntry(self: *App, kind: EntryKind, text_in: []const u8) void {
         if (self.timeline_len == max_timeline) return;
-        self.timeline[self.timeline_len] = .{ .kind = kind, .text = text };
+        var entry: Entry = .{ .kind = kind };
+        const n = @min(text_in.len, max_entry_bytes);
+        @memcpy(entry.buf[0..n], text_in[0..n]);
+        entry.len = n;
+        self.timeline[self.timeline_len] = entry;
         self.timeline_len += 1;
         self.noteActivity();
+    }
+
+    /// Appends streamed assistant text to the last assistant entry (or starts one).
+    pub fn appendAssistant(self: *App, delta: []const u8) void {
+        if (self.timeline_len == 0 or self.timeline[self.timeline_len - 1].kind != .assistant) {
+            self.pushEntry(.assistant, "");
+        }
+        const entry = &self.timeline[self.timeline_len - 1];
+        const n = @min(max_entry_bytes - entry.len, delta.len);
+        @memcpy(entry.buf[entry.len..][0..n], delta[0..n]);
+        entry.len += n;
+        self.noteActivity();
+    }
+
+    /// Runtime sink callbacks so streamed answers fill the Timeline panel.
+    pub fn onDelta(context: *anyopaque, delta: []const u8) anyerror!void {
+        const self: *App = @ptrCast(@alignCast(context));
+        self.appendAssistant(delta);
+    }
+
+    pub fn onState(context: *anyopaque, state: oqvanta.task.State) anyerror!void {
+        const self: *App = @ptrCast(@alignCast(context));
+        self.task.state = state;
+    }
+
+    pub fn sink(self: *App) oqvanta.runtime.Sink {
+        return .{ .context = @ptrCast(self), .on_delta = onDelta, .on_state = onState };
     }
 
     pub fn ask(self: *App, question: oqvanta.clarify.Question) void {
@@ -193,11 +230,20 @@ test "timeline appends and caps entries" {
     app.pushEntry(.prompt, "fix the failing test");
     app.pushEntry(.tool, "shell: zig build test");
     try std.testing.expectEqual(@as(usize, 2), app.timeline_len);
-    try std.testing.expectEqualStrings("shell: zig build test", app.timeline[1].text);
+    try std.testing.expectEqualStrings("shell: zig build test", app.timeline[1].text());
 
     var i: usize = 0;
     while (i < max_timeline + 5) : (i += 1) app.pushEntry(.info, "x");
     try std.testing.expectEqual(@as(usize, max_timeline), app.timeline_len);
+}
+
+test "streamed assistant deltas accumulate in the timeline" {
+    var app: App = .{};
+    app.appendAssistant("Hel");
+    app.appendAssistant("lo");
+    try std.testing.expectEqual(@as(usize, 1), app.timeline_len);
+    try std.testing.expectEqualStrings("Hello", app.timeline[0].text());
+    try std.testing.expectEqual(EntryKind.assistant, app.timeline[0].kind);
 }
 
 test "idle notice appears after 30 seconds and resets on activity" {

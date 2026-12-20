@@ -1,4 +1,4 @@
-//! Oqvanta core: task state, permissions, evidence. UI frontends import this module.
+//! Oqvanta core: task state, permissions, tools, runtime. UI frontends import this module.
 
 pub const task = @import("task.zig");
 pub const policy = @import("policy.zig");
@@ -9,6 +9,7 @@ pub const redact = @import("redact.zig");
 pub const clarify = @import("clarify.zig");
 pub const tools = @import("tools.zig");
 pub const transport = @import("transport.zig");
+pub const runtime = @import("runtime.zig");
 
 test {
     _ = task;
@@ -20,4 +21,5 @@ test {
     _ = clarify;
     _ = tools;
     _ = transport;
+    _ = runtime;
 }

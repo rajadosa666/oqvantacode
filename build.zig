@@ -46,4 +46,15 @@ pub fn build(b: *std.Build) void {
         }),
     });
     test_step.dependOn(&b.addRunArtifact(app_tests).step);
+
+    const desktop_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/desktop/state.zig"),
+            .target = target,
+            .imports = &.{
+                .{ .name = "oqvanta", .module = core },
+            },
+        }),
+    });
+    test_step.dependOn(&b.addRunArtifact(desktop_tests).step);
 }

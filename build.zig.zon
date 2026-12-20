@@ -1,0 +1,15 @@
+.{
+    .name = .oqvanta,
+    .version = "0.1.0",
+    .fingerprint = 0x9a3c51e2b7d40f68, // Placeholder: `zig build` will refuse it and print the value to use.
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        // UI dependencies land here after the integration spike:
+        // nanoui (desktop) and libvaxis (TUI) are pinned once the versions are verified.
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

@@ -124,3 +124,33 @@ test "shell runs, reports exit code and redacts output" {
 test "shell timeout stops the process and is not disguised" {
     try std.testing.expectError(error.Timeout, runShell(std.testing.allocator, std.testing.io, ".", "sleep 5", 150));
 }
+
+test "cancelling a running shell stops it" {
+    const io = std.testing.io;
+    var future = io.async(runShell, .{ std.testing.allocator, io, ".", "sleep 5", 60_000 });
+    try io.sleep(std.Io.Duration.fromMilliseconds(100), .awake);
+    const result = future.cancel(io);
+    try std.testing.expectError(error.Canceled, result);
+}
+
+test "file tools read, write and search inside a temporary workspace" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const root = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}", .{tmp.sub_path[0..]});
+    defer gpa.free(root);
+
+    try writeFile(gpa, std.testing.io, root, "hello.txt", "hi there");
+    const data = try readFile(gpa, std.testing.io, root, "hello.txt", 1024);
+    defer gpa.free(data);
+    try std.testing.expectEqualStrings("hi there", data);
+
+    const hits = try searchFiles(gpa, std.testing.io, root, "hello");
+    defer {
+        for (hits) |hit| gpa.free(hit);
+        gpa.free(hits);
+    }
+    try std.testing.expectEqual(@as(usize, 1), hits.len);
+    try std.testing.expectEqualStrings("hello.txt", hits[0]);
+}

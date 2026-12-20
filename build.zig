@@ -12,7 +12,7 @@ pub fn build(b: *std.Build) void {
     const frontends = [_][]const u8{ "tui", "desktop" };
     for (frontends) |name| {
         const exe = b.addExecutable(.{
-            .name = "oqvanta-" ++ name,
+            .name = b.fmt("oqvanta-{s}", .{name}),
             .root_module = b.createModule(.{
                 .root_source_file = b.path("src/" ++ name ++ "/main.zig"),
                 .target = target,

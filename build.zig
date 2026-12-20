@@ -9,16 +9,23 @@ pub fn build(b: *std.Build) void {
         .target = target,
     });
 
-    const frontends = [_][]const u8{ "tui", "desktop" };
-    for (frontends) |name| {
+    const nanoui = b.dependency("nanoui", .{ .target = target, .optimize = optimize });
+    const vaxis = b.dependency("vaxis", .{ .target = target, .optimize = optimize });
+
+    const frontends = [_]struct { name: []const u8, ui_name: []const u8, ui: *std.Build.Module }{
+        .{ .name = "tui", .ui_name = "vaxis", .ui = vaxis.module("vaxis") },
+        .{ .name = "desktop", .ui_name = "nanoui", .ui = nanoui.module("nanoui") },
+    };
+    for (frontends) |frontend| {
         const exe = b.addExecutable(.{
-            .name = b.fmt("oqvanta-{s}", .{name}),
+            .name = b.fmt("oqvanta-{s}", .{frontend.name}),
             .root_module = b.createModule(.{
-                .root_source_file = b.path(b.fmt("src/{s}/main.zig", .{name})),
+                .root_source_file = b.path(b.fmt("src/{s}/main.zig", .{frontend.name})),
                 .target = target,
                 .optimize = optimize,
                 .imports = &.{
                     .{ .name = "oqvanta", .module = core },
+                    .{ .name = frontend.ui_name, .module = frontend.ui },
                 },
             }),
         });

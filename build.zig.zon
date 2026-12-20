@@ -4,8 +4,14 @@
     .fingerprint = 0xe64bb30900000001, // CRC32("oqvanta") in the high half; CI verifies this.
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
-        // UI dependencies land here after the integration spike:
-        // nanoui (desktop) and libvaxis (TUI) are pinned once the versions are verified.
+        .nanoui = .{
+            .url = "git+https://github.com/justrach/nanoui#d339976462136a8d54f9e9571abfe39cbc77b184",
+            .hash = "nanoui-0.16.0-we0KMWrpgwDiw8oghJNj2vS6i2lD5kCNRR0K-KYKTbl3",
+        },
+        .vaxis = .{
+            .url = "git+https://github.com/rockorager/libvaxis#f1fed1a204f6f649cfca331728661f669532521d",
+            .hash = "vaxis-0.6.0-BWNV_ERmEwCQg6lDnKUXL9r2bbaMITn2MyLXVRbwXnY1",
+        },
     },
     .paths = .{
         "build.zig",

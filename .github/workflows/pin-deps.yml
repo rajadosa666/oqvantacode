@@ -1,0 +1,15 @@
+name: pin-deps
+
+on: workflow_dispatch
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - run: |
+          zig fetch git+https://github.com/justrach/nanoui#d339976462136a8d54f9e9571abfe39cbc77b184
+          zig fetch git+https://github.com/rockorager/libvaxis#f1fed1a204f6f649cfca331728661f669532521d

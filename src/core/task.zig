@@ -20,7 +20,7 @@ pub fn canTransition(from: State, to: State) bool {
     return switch (from) {
         .queued => to == .running or to == .stopped,
         .running => to == .approval or to == .waiting or to == .checking or to == .attention or to == .stopped,
-        .approval => to == .running or to == .stopped,
+        .approval => to == .running or to == .attention or to == .stopped,
         .waiting => to == .running or to == .stopped,
         .checking => to == .review or to == .attention or to == .stopped,
         .review => to == .verified or to == .attention or to == .running or to == .stopped,

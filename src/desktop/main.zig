@@ -135,12 +135,15 @@ const Desktop = struct {
                     .width = .{ .px = 320 },
                     .mono = true,
                 });
-                _ = ui.textField(c, &self.key_buf, .{
+                const key_res = ui.textField(c, &self.key_buf, .{
                     .placeholder = "API key (hidden)",
                     .label = "API key",
                     .width = .{ .px = 320 },
                     .password = true,
                 });
+                if (key_res.submitted and self.key_buf.text().len > 0) {
+                    oqvanta.secrets.saveApiKey(self.gpa, self.io, ".", self.key_buf.text()) catch {};
+                }
                 ui.textf(c, .{ .size = 12 }, "API key stays in memory for this session", .{});
             },
             .timeline => {
@@ -208,6 +211,14 @@ const Desktop = struct {
 pub fn main(init: std.process.Init) !void {
     var desktop: Desktop = .{ .io = init.io, .gpa = init.gpa };
     defer desktop.deinit();
+
+    if (oqvanta.project_checks.load(init.gpa, init.io, ".")) |list| {
+        if (list.count > 0) desktop.check_buf.set(list.get(0));
+    } else |_| {}
+    if (oqvanta.secrets.loadApiKey(init.gpa, init.io, ".")) |key| {
+        defer init.gpa.free(key);
+        desktop.key_buf.set(key);
+    } else |_| {}
 
     const app = try nanoui.App.create(init, .{ .name = "Oqvanta" });
     defer app.destroy();

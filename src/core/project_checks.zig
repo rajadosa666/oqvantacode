@@ -2,6 +2,19 @@
 //! blank lines and lines starting with # are ignored.
 
 const std = @import("std");
+const tools = @import("tools.zig");
+
+/// Reads `.oqvanta/checks` from the workspace. A missing file is an empty list.
+pub fn load(gpa: std.mem.Allocator, io: std.Io, workspace: []const u8) !List {
+    const text = tools.readFile(gpa, io, workspace, ".oqvanta/checks", 64 * 1024) catch |err| switch (err) {
+        error.FileNotFound => return .{},
+        else => return err,
+    };
+    defer gpa.free(text);
+    var list: List = .{};
+    parse(text, &list);
+    return list;
+}
 
 pub const max_checks = 32;
 pub const max_command_bytes = 256;

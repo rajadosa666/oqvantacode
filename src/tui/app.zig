@@ -123,6 +123,19 @@ pub const App = struct {
         return self.check_buf[0..self.check_len];
     }
 
+    pub fn setCheckCommand(self: *App, text: []const u8) void {
+        const n = @min(text.len, self.check_buf.len);
+        @memcpy(self.check_buf[0..n], text[0..n]);
+        self.check_len = n;
+        self.noteActivity();
+    }
+
+    pub fn setApiKey(self: *App, text: []const u8) void {
+        const n = @min(text.len, self.api_key_buf.len);
+        @memcpy(self.api_key_buf[0..n], text[0..n]);
+        self.api_key_len = n;
+    }
+
     /// Marks the task verified only after a recorded passing check, from review.
     pub fn verify(self: *App) void {
         if (self.task.state != .review) return;

@@ -1,6 +1,7 @@
 .zig-cache/
 zig-out/
 .harness/
+.oqvanta/
 
 # Product documents and brand assets stay local; the repository holds code only.
 oqvanta-brand/

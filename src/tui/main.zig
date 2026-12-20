@@ -209,7 +209,13 @@ fn handleEvent(
                 if (key.matches(vaxis.Key.escape, .{})) {
                     app.cancelInput();
                 } else if (key.matches(vaxis.Key.enter, .{})) {
-                    if (app.submit() == .prompt_ready) runPromptBlocking(io, alloc, app);
+                    const was_key = app.input_mode == .api_key;
+                    const submitted = app.submit();
+                    if (submitted == .prompt_ready) {
+                        runPromptBlocking(io, alloc, app);
+                    } else if (was_key and app.apiKey().len > 0) {
+                        oqvanta.secrets.saveApiKey(alloc, io, ".", app.apiKey()) catch {};
+                    }
                 } else if (key.matches(vaxis.Key.backspace, .{})) {
                     app.backspace();
                 } else if (!key.mods.ctrl and !key.mods.alt and key.codepoint >= 32 and key.codepoint <= 126) {
@@ -253,6 +259,15 @@ pub fn main(init: std.process.Init) !void {
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
 
     var app: App = .{};
+
+    if (oqvanta.project_checks.load(alloc, io, ".")) |list| {
+        if (list.count > 0) app.setCheckCommand(list.get(0));
+    } else |_| {}
+    if (oqvanta.secrets.loadApiKey(alloc, io, ".")) |key| {
+        defer alloc.free(key);
+        app.setApiKey(key);
+    } else |_| {}
+
     var running = true;
     var dirty = true;
     while (running) {

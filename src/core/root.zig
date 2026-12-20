@@ -10,6 +10,7 @@ pub const clarify = @import("clarify.zig");
 pub const tools = @import("tools.zig");
 pub const transport = @import("transport.zig");
 pub const runtime = @import("runtime.zig");
+pub const checks = @import("checks.zig");
 
 test {
     _ = task;
@@ -22,4 +23,5 @@ test {
     _ = tools;
     _ = transport;
     _ = runtime;
+    _ = checks;
 }

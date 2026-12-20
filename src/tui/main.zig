@@ -35,6 +35,12 @@ fn draw(vx: *vaxis.Vaxis, app: *const App) !void {
     );
     _ = win.printSegment(.{ .text = head }, .{ .row_offset = 0, .wrap = .none });
 
+    if (app.question) |q| {
+        var qbuf: [256]u8 = undefined;
+        const qline = try std.fmt.bufPrint(&qbuf, "Clarification: {s}", .{q.prompt});
+        if (win.height > 1) _ = win.printSegment(.{ .text = qline }, .{ .row_offset = 1, .wrap = .none });
+    }
+
     const lines: []const []const u8 = if (app.show_help) &.{
         "Keys:",
         "  q      quit",

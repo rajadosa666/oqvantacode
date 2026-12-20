@@ -27,6 +27,9 @@ pub const App = struct {
     reduce_motion: bool = false,
     frame: usize = 0,
 
+    question: ?oqvanta.clarify.Question = null,
+    clarification_status: enum { none, answered, invalid } = .none,
+
     pub fn apply(self: *App, action: Action) void {
         switch (action) {
             .none, .quit => {},
@@ -67,6 +70,22 @@ pub const App = struct {
             .attention => "attention",
             .stopped => "stopped",
         };
+    }
+
+    pub fn ask(self: *App, question: oqvanta.clarify.Question) void {
+        self.question = question;
+        self.clarification_status = .none;
+    }
+
+    /// Validates an answer through the core clarification rules and clears the panel.
+    pub fn answer(self: *App, answer: oqvanta.clarify.Answer) void {
+        const q = self.question orelse return;
+        if (!oqvanta.clarify.isValid(q, answer)) {
+            self.clarification_status = .invalid;
+            return;
+        }
+        self.question = null;
+        self.clarification_status = .answered;
     }
 };
 
@@ -114,4 +133,16 @@ test "reduce motion keeps the spinner still" {
     app.tick();
     try std.testing.expectEqualStrings("|", app.spinner());
     try std.testing.expectEqualStrings(still, app.spinner());
+}
+
+test "clarification answers validate through core" {
+    var app: App = .{};
+    app.ask(.{ .prompt = "Which branch?", .options = &.{ "main", "dev" } });
+    app.answer(.{ .choices = &.{ 0, 1 } });
+    try std.testing.expect(app.question != null);
+    try std.testing.expectEqual(@as(@TypeOf(app.clarification_status), .invalid), app.clarification_status);
+
+    app.answer(.{ .choices = &.{1} });
+    try std.testing.expect(app.question == null);
+    try std.testing.expectEqual(@as(@TypeOf(app.clarification_status), .answered), app.clarification_status);
 }

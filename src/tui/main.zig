@@ -44,11 +44,11 @@ fn runPromptBlocking(io: std.Io, alloc: std.mem.Allocator, app: *App) void {
     // shortcut: prompt runs synchronously, so the UI waits for the stream;
     // move it to background work once App state is thread-safe.
     if (app.task.state != .queued) app.task = .{};
-    oqvanta.runtime.runPrompt(alloc, io, &app.task, .{
+    oqvanta.runtime.runPromptWithTools(alloc, io, &app.task, .{
         .endpoint = app.endpoint(),
         .api_key = app.apiKey(),
         .model = app.modelName(),
-    }, app.lastPrompt(), app.sink()) catch |err| {
+    }, ".", app.lastPrompt(), app.sink()) catch |err| {
         app.pushEntry(.info, @errorName(err));
     };
 }

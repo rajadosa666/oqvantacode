@@ -43,11 +43,23 @@ pub fn streamChat(
         .messages = messages,
     }, .{});
     defer gpa.free(body);
+    try streamChatBody(gpa, io, config.endpoint, config.api_key, body, context, on_chunk);
+}
 
-    const auth = try std.fmt.allocPrint(gpa, "Bearer {s}", .{config.api_key});
+/// Sends an already-encoded chat completions body and streams the SSE answer.
+pub fn streamChatBody(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    endpoint: []const u8,
+    api_key: []const u8,
+    body: []const u8,
+    context: anytype,
+    comptime on_chunk: fn (@TypeOf(context), provider.StreamChunk) anyerror!void,
+) !void {
+    const auth = try std.fmt.allocPrint(gpa, "Bearer {s}", .{api_key});
     defer gpa.free(auth);
 
-    const uri = try std.Uri.parse(config.endpoint);
+    const uri = try std.Uri.parse(endpoint);
     var client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer client.deinit();
 
@@ -85,6 +97,7 @@ const Collector = struct {
     fn onChunk(self: *Collector, chunk: provider.StreamChunk) anyerror!void {
         switch (chunk) {
             .text => |t| try self.text.appendSlice(self.gpa, t),
+            .tool_call => {},
             .done => self.done = true,
         }
     }

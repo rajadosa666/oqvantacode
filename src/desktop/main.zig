@@ -83,11 +83,11 @@ const Desktop = struct {
 
         // shortcut: runs synchronously, so the window waits for the stream;
         // move it to background work once the view state is thread-safe.
-        oqvanta.runtime.runPrompt(self.gpa, self.io, &self.state.task, .{
+        oqvanta.runtime.runPromptWithTools(self.gpa, self.io, &self.state.task, .{
             .endpoint = endpoint,
             .api_key = key,
             .model = model,
-        }, prompt, self.state.sink()) catch |err| {
+        }, ".", prompt, self.state.sink()) catch |err| {
             self.state.pushEntry(.info, @errorName(err));
         };
         self.prompt_buf.clear();

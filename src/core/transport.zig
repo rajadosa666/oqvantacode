@@ -81,7 +81,7 @@ pub fn streamChatBody(
     var response = try req.receiveHead(&.{});
     if (response.head.status != .ok) return error.HttpStatus;
 
-    var transfer_buffer: [64]u8 = undefined;
+    var transfer_buffer: [4096]u8 = undefined;
     const reader = response.reader(&transfer_buffer);
 
     var arena = std.heap.ArenaAllocator.init(gpa);

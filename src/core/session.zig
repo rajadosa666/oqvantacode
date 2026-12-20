@@ -45,9 +45,9 @@ test "store round-trips sessions with evidence" {
     };
     try stringify(.{ .sessions = &sessions }, &out.writer);
 
-    const loaded = try parse(gpa, out.written());
-    defer gpa.free(loaded.sessions);
-    defer gpa.free(loaded.sessions[1].evidence.?.command);
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const loaded = try parse(arena.allocator(), out.written());
 
     try std.testing.expectEqual(@as(usize, 2), loaded.sessions.len);
     try std.testing.expectEqual(protocol.SessionKind.desktop, loaded.sessions[1].kind);

@@ -336,7 +336,7 @@ test "runPromptWithTools executes a shell call and returns the final text" {
     defer collector.text.deinit(gpa);
 
     var task: task_mod.Task = .{};
-    try runPromptWithTools(gpa, io, &task, .{
+    runPromptWithTools(gpa, io, &task, .{
         .endpoint = "http://127.0.0.1:48373/v1/chat/completions",
         .api_key = "test",
         .model = "m",
@@ -344,7 +344,10 @@ test "runPromptWithTools executes a shell call and returns the final text" {
         .context = @ptrCast(&collector),
         .on_delta = Collector.onDelta,
         .on_state = Collector.onState,
-    });
+    }) catch |err| {
+        std.debug.print("runPromptWithTools error: {s}\n", .{@errorName(err)});
+        return err;
+    };
 
     try std.testing.expectEqualStrings("done", collector.text.items);
     try std.testing.expectEqual(task_mod.State.review, task.state);

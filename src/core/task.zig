@@ -47,7 +47,6 @@ pub const Task = struct {
     /// Marks work done only with proof: `verified` needs a passing check.
     pub fn markVerified(self: *Task, evidence: Evidence) error{ InvalidTransition, NoEvidence }!void {
         if (evidence.command.len == 0 or evidence.exit_code != 0) return error.NoEvidence;
-        try self.transition(.review);
         self.evidence = evidence;
         try self.transition(.verified);
     }

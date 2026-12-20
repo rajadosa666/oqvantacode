@@ -11,6 +11,7 @@ pub const tools = @import("tools.zig");
 pub const transport = @import("transport.zig");
 pub const runtime = @import("runtime.zig");
 pub const checks = @import("checks.zig");
+pub const project_checks = @import("project_checks.zig");
 
 test {
     _ = task;
@@ -24,4 +25,5 @@ test {
     _ = transport;
     _ = runtime;
     _ = checks;
+    _ = project_checks;
 }

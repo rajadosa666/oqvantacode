@@ -21,9 +21,10 @@ pub const Action = enum {
     start_endpoint,
     start_model,
     start_api_key,
+    start_check,
 };
 
-pub const InputMode = enum { none, prompt, endpoint, model, api_key };
+pub const InputMode = enum { none, prompt, endpoint, model, api_key, check };
 pub const SubmitResult = enum { ignored, prompt_ready, config_updated };
 
 pub const EntryKind = enum { prompt, assistant, tool, output, check, info };
@@ -72,6 +73,8 @@ pub const App = struct {
     model_len: usize = 0,
     api_key_buf: [256]u8 = undefined,
     api_key_len: usize = 0,
+    check_buf: [256]u8 = undefined,
+    check_len: usize = 0,
     last_prompt_buf: [512]u8 = undefined,
     last_prompt_len: usize = 0,
 
@@ -95,6 +98,7 @@ pub const App = struct {
             .start_endpoint => self.startInput(.endpoint),
             .start_model => self.startInput(.model),
             .start_api_key => self.startInput(.api_key),
+            .start_check => self.startInput(.check),
         }
         self.noteActivity();
     }
@@ -115,6 +119,17 @@ pub const App = struct {
         return self.api_key_buf[0..self.api_key_len];
     }
 
+    pub fn checkCommand(self: *const App) []const u8 {
+        return self.check_buf[0..self.check_len];
+    }
+
+    /// Marks the task verified only after a recorded passing check, from review.
+    pub fn verify(self: *App) void {
+        if (self.task.state != .review) return;
+        const ev = self.task.evidence orelse return;
+        self.task.markVerified(ev) catch {};
+    }
+
     pub fn lastPrompt(self: *const App) []const u8 {
         return self.last_prompt_buf[0..self.last_prompt_len];
     }
@@ -131,6 +146,7 @@ pub const App = struct {
             .prompt => "",
             .endpoint => self.endpoint(),
             .model => self.modelName(),
+            .check => self.checkCommand(),
         };
         const n = @min(existing.len, self.input_buf.len);
         @memcpy(self.input_buf[0..n], existing[0..n]);
@@ -187,6 +203,12 @@ pub const App = struct {
                 const n = @min(self.input_len, self.api_key_buf.len);
                 @memcpy(self.api_key_buf[0..n], self.input_buf[0..n]);
                 self.api_key_len = n;
+                break :blk .config_updated;
+            },
+            .check => blk: {
+                const n = @min(self.input_len, self.check_buf.len);
+                @memcpy(self.check_buf[0..n], self.input_buf[0..n]);
+                self.check_len = n;
                 break :blk .config_updated;
             },
         };
@@ -427,4 +449,20 @@ test "provider config edits and requires all three fields" {
     try std.testing.expectEqualStrings("", app.inputBuf());
     app.cancelInput();
     try std.testing.expectEqualStrings("sk-test", app.apiKey());
+}
+
+test "check command and verify gate" {
+    var app: App = .{};
+    app.startInput(.check);
+    for ("exit 0") |ch| app.inputChar(ch);
+    try std.testing.expectEqual(SubmitResult.config_updated, app.submit());
+    try std.testing.expectEqualStrings("exit 0", app.checkCommand());
+
+    app.task.state = .review;
+    app.verify();
+    try std.testing.expectEqual(oqvanta.task.State.review, app.task.state);
+
+    app.task.evidence = .{ .command = "exit 0", .exit_code = 0 };
+    app.verify();
+    try std.testing.expectEqual(oqvanta.task.State.verified, app.task.state);
 }

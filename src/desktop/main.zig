@@ -17,12 +17,42 @@ const Desktop = struct {
     endpoint_buf: ui.TextBuffer = .{},
     model_buf: ui.TextBuffer = .{},
     key_buf: ui.TextBuffer = .{},
+    check_buf: ui.TextBuffer = .{},
 
     fn deinit(self: *Desktop) void {
         self.prompt_buf.deinit();
         self.endpoint_buf.deinit();
         self.model_buf.deinit();
         self.key_buf.deinit();
+        self.check_buf.deinit();
+    }
+
+    fn runCheck(self: *Desktop) void {
+        const command = self.check_buf.text();
+        if (command.len == 0) {
+            self.state.pushEntry(.info, "set a check command first");
+            return;
+        }
+        if (self.state.task.state == .queued or self.state.task.state == .review or self.state.task.state == .attention) {
+            self.state.task.transition(.running) catch {};
+        }
+        if (self.state.task.state == .running) self.state.task.transition(.checking) catch {};
+        if (self.state.task.state != .checking) {
+            self.state.pushEntry(.info, "task not ready for a check");
+            return;
+        }
+        var res = oqvanta.checks.runCheck(self.gpa, self.io, &self.state.task, ".", command, 120_000) catch |err| {
+            self.state.pushEntry(.info, @errorName(err));
+            return;
+        };
+        defer res.deinit(self.gpa);
+        self.state.pushEntry(.check, if (res.passed) "check passed" else "check failed");
+    }
+
+    fn verify(self: *Desktop) void {
+        if (self.state.task.state != .review) return;
+        const ev = self.state.task.evidence orelse return;
+        self.state.task.markVerified(ev) catch {};
     }
 
     fn tab(self: *Desktop, c: *ui.Context, label: []const u8, panel: Panel) void {
@@ -135,6 +165,16 @@ const Desktop = struct {
                 } else {
                     ui.textf(c, .{ .size = 16 }, "Evidence: none recorded", .{});
                 }
+                _ = ui.textField(c, &self.check_buf, .{
+                    .placeholder = "check command, e.g. zig build test",
+                    .label = "Check",
+                    .width = .{ .px = 520 },
+                    .mono = true,
+                });
+                ui.row(c, .{ .gap = 8 });
+                defer ui.end(c);
+                if (ui.button(c, "Run check", .{ .size = 14 }).clicked) self.runCheck();
+                if (ui.button(c, "Verify", .{ .size = 14 }).clicked) self.verify();
             },
             .diff => {
                 ui.textf(c, .{ .size = 16 }, "{s}", .{

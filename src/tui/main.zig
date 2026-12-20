@@ -20,6 +20,7 @@ fn mapKey(key: vaxis.Key) app_mod.Action {
     if (key.matches('e', .{})) return .start_endpoint;
     if (key.matches('l', .{})) return .start_model;
     if (key.matches('k', .{})) return .start_api_key;
+    if (key.matches('c', .{})) return .start_check;
     if (key.matches('p', .{})) return .pause;
     if (key.matches('r', .{})) return .unpause;
     if (key.matches('s', .{})) return .cancel;
@@ -52,6 +53,28 @@ fn runPromptBlocking(io: std.Io, alloc: std.mem.Allocator, app: *App) void {
     };
 }
 
+fn runCheckBlocking(io: std.Io, alloc: std.mem.Allocator, app: *App) void {
+    const command = app.checkCommand();
+    if (command.len == 0) {
+        app.pushEntry(.info, "check command not set (press c)");
+        return;
+    }
+    if (app.task.state == .queued or app.task.state == .review or app.task.state == .attention) {
+        app.task.transition(.running) catch {};
+    }
+    if (app.task.state == .running) app.task.transition(.checking) catch {};
+    if (app.task.state != .checking) {
+        app.pushEntry(.info, "task not ready for a check");
+        return;
+    }
+    var res = oqvanta.checks.runCheck(alloc, io, &app.task, ".", command, 120_000) catch |err| {
+        app.pushEntry(.info, @errorName(err));
+        return;
+    };
+    defer res.deinit(alloc);
+    app.pushEntry(.check, if (res.passed) "check passed" else "check failed");
+}
+
 fn draw(vx: *vaxis.Vaxis, app: *const App) !void {
     const win = vx.window();
     win.clear();
@@ -78,6 +101,7 @@ fn draw(vx: *vaxis.Vaxis, app: *const App) !void {
             .endpoint => try std.fmt.bufPrint(&ibuf, "Endpoint> {s}", .{app.inputBuf()}),
             .model => try std.fmt.bufPrint(&ibuf, "Model> {s}", .{app.inputBuf()}),
             .api_key => try std.fmt.bufPrint(&ibuf, "API key> <hidden, {d} chars>", .{app.inputBuf().len}),
+            .check => try std.fmt.bufPrint(&ibuf, "Check command> {s}", .{app.inputBuf()}),
             .none => unreachable,
         };
         if (win.height > 1) _ = win.printSegment(.{ .text = line }, .{ .row_offset = 1, .wrap = .none });
@@ -96,8 +120,9 @@ fn draw(vx: *vaxis.Vaxis, app: *const App) !void {
             "  q          quit",
             "  Tab        next panel",
             "  i          prompt",
-            "  e/l/k      endpoint / model / API key",
+            "  e/l/k/c    endpoint / model / API key / check",
             "  Enter/Esc  submit / cancel input",
+            "  g/v        run check / verify after passing check",
             "  p/r        pause / resume",
             "  s          stop task",
             "  a/d        approve / deny approval",
@@ -130,6 +155,12 @@ fn draw(vx: *vaxis.Vaxis, app: *const App) !void {
 
             const key_line = if (app.apiKey().len > 0) "API key: configured (hidden)" else "API key: not configured (press k)";
             printRow(win, body_top + 3, footer_row, key_line);
+
+            const check_line = if (app.checkCommand().len > 0)
+                try std.fmt.bufPrint(&buf, "Check: {s}", .{app.checkCommand()})
+            else
+                "Check: not set (press c), then g to run";
+            printRow(win, body_top + 4, footer_row, check_line);
         },
         .timeline => {
             if (app.timeline_len == 0) {
@@ -159,7 +190,7 @@ fn draw(vx: *vaxis.Vaxis, app: *const App) !void {
 
     if (win.height > 0) {
         _ = win.printSegment(.{
-            .text = "q quit  Tab panel  i prompt  e/l/k provider  p/r pause/resume  s stop  a/d approve/deny  m motion  ? help",
+            .text = "q quit  Tab panel  i prompt  e/l/k/c config  g check  v verify  p/r pause/resume  s stop  a/d approve/deny  m motion  ? help",
         }, .{ .row_offset = win.height - 1, .wrap = .none });
     }
 }
@@ -187,6 +218,14 @@ fn handleEvent(
                 return true;
             }
             const action = mapKey(key);
+            if (key.matches('g', .{})) {
+                runCheckBlocking(io, alloc, app);
+                return true;
+            }
+            if (key.matches('v', .{})) {
+                app.verify();
+                return true;
+            }
             if (action == .quit) return false;
             app.apply(action);
         },

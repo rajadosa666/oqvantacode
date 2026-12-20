@@ -12,6 +12,11 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
-      - run: zig fmt --check build.zig src
+      - run: |
+          if ! zig fmt --check build.zig src; then
+            zig fmt build.zig src
+            git diff
+            exit 1
+          fi
       - run: zig build
       - run: zig build test

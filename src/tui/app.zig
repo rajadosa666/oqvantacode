@@ -78,9 +78,9 @@ pub const App = struct {
     }
 
     /// Validates an answer through the core clarification rules and clears the panel.
-    pub fn answer(self: *App, answer: oqvanta.clarify.Answer) void {
+    pub fn answer(self: *App, reply: oqvanta.clarify.Answer) void {
         const q = self.question orelse return;
-        if (!oqvanta.clarify.isValid(q, answer)) {
+        if (!oqvanta.clarify.isValid(q, reply)) {
             self.clarification_status = .invalid;
             return;
         }

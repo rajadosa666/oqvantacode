@@ -168,3 +168,29 @@ test "streamChat streams SSE from a local server" {
 
     try future.await(io);
 }
+
+test "live provider stream (skipped without OQVANTA_TEST_API_KEY)" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    const api_key = std.testing.environ.getAlloc(gpa, "OQVANTA_TEST_API_KEY") catch |err| switch (err) {
+        error.EnvironmentVariableMissing => return error.SkipZigTest,
+        else => return err,
+    };
+    defer gpa.free(api_key);
+    if (api_key.len == 0) return error.SkipZigTest;
+
+    const messages = [_]provider.Message{.{ .role = .user, .content = "Reply with one word: ok" }};
+    var collector: Collector = .{ .gpa = gpa };
+    defer collector.text.deinit(gpa);
+
+    try streamChat(gpa, io, .{
+        .endpoint = "https://api.inferway.ai/v1/chat/completions",
+        .api_key = api_key,
+        .model = "qwen/qwen4-35b-a3b-uncensored",
+    }, &messages, &collector, Collector.onChunk);
+
+    try std.testing.expect(collector.text.items.len > 0);
+    try std.testing.expect(collector.done);
+    std.debug.print("live provider stream ok: {d} bytes, done={}\n", .{ collector.text.items.len, collector.done });
+}

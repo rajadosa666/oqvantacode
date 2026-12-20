@@ -50,6 +50,28 @@ pub const Task = struct {
         self.evidence = evidence;
         try self.transition(.verified);
     }
+
+    /// Records the real check result: pass moves to review, failure to attention.
+    pub fn recordCheck(self: *Task, evidence: Evidence) error{InvalidTransition}!void {
+        if (self.state != .checking) return error.InvalidTransition;
+        self.evidence = evidence;
+        const passed = evidence.command.len != 0 and evidence.exit_code == 0;
+        try self.transition(if (passed) .review else .attention);
+    }
+
+    pub fn pause(self: *Task) error{InvalidTransition}!void {
+        if (self.state != .running) return error.InvalidTransition;
+        try self.transition(.waiting);
+    }
+
+    pub fn resume(self: *Task) error{InvalidTransition}!void {
+        if (self.state != .waiting) return error.InvalidTransition;
+        try self.transition(.running);
+    }
+
+    pub fn cancel(self: *Task) error{InvalidTransition}!void {
+        try self.transition(.stopped);
+    }
 };
 
 test "happy path reaches verified with evidence" {
@@ -78,4 +100,29 @@ test "invalid transitions are rejected" {
 test "terminal states do not move" {
     try std.testing.expect(!canTransition(.verified, .running));
     try std.testing.expect(!canTransition(.stopped, .queued));
+}
+
+test "failed check is recorded as evidence and moves to attention" {
+    var t: Task = .{ .state = .checking };
+    try t.recordCheck(.{ .command = "zig build test", .exit_code = 2 });
+    try std.testing.expectEqual(State.attention, t.state);
+    try std.testing.expectEqual(@as(u8, 2), t.evidence.?.exit_code);
+}
+
+test "passing check moves checking to review with evidence" {
+    var t: Task = .{ .state = .checking };
+    try t.recordCheck(.{ .command = "zig build test", .exit_code = 0 });
+    try std.testing.expectEqual(State.review, t.state);
+    try std.testing.expectEqualStrings("zig build test", t.evidence.?.command);
+}
+
+test "pause, resume and cancel follow the lifecycle" {
+    var t: Task = .{ .state = .running };
+    try t.pause();
+    try std.testing.expectEqual(State.waiting, t.state);
+    try t.resume();
+    try std.testing.expectEqual(State.running, t.state);
+    try t.cancel();
+    try std.testing.expectEqual(State.stopped, t.state);
+    try std.testing.expectError(error.InvalidTransition, t.cancel());
 }

@@ -5,6 +5,10 @@ pub const policy = @import("policy.zig");
 pub const protocol = @import("protocol.zig");
 pub const session = @import("session.zig");
 pub const provider = @import("provider.zig");
+pub const redact = @import("redact.zig");
+pub const clarify = @import("clarify.zig");
+pub const tools = @import("tools.zig");
+pub const transport = @import("transport.zig");
 
 test {
     _ = task;
@@ -12,4 +16,8 @@ test {
     _ = protocol;
     _ = session;
     _ = provider;
+    _ = redact;
+    _ = clarify;
+    _ = tools;
+    _ = transport;
 }

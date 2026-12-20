@@ -113,3 +113,58 @@ test "consumeStream yields deltas incrementally" {
 test "streamChat compiles" {
     _ = &streamChat;
 }
+
+const TestServer = struct {
+    io: std.Io,
+    listener: *std.Io.net.Server,
+
+    fn serve(self: *TestServer) anyerror!void {
+        const stream = try self.listener.accept(self.io);
+        defer stream.close(self.io);
+
+        var in_buf: [4096]u8 = undefined;
+        var out_buf: [4096]u8 = undefined;
+        var in_reader: std.Io.net.Stream.Reader = .init(stream, self.io, &in_buf);
+        var out_writer: std.Io.net.Stream.Writer = .init(stream, self.io, &out_buf);
+
+        var server = std.http.Server.init(&in_reader.interface, &out_writer.interface);
+        var req = try server.receiveHead();
+        var chunk_buf: [512]u8 = undefined;
+        var body = try req.respondStreaming(&chunk_buf, .{
+            .respond_options = .{ .keep_alive = false },
+        });
+        try body.writer.writeAll("data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n");
+        try body.writer.writeAll("data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n");
+        try body.writer.writeAll("data: [DONE]\n\n");
+        try body.end();
+        try out_writer.interface.flush();
+    }
+};
+
+test "streamChat streams SSE from a local server" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    // shortcut: fixed localhost port, use an ephemeral port once the net API exposes the bound address.
+    const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(48371) };
+    var listener = try address.listen(io, .{});
+    defer listener.deinit(io);
+
+    var server_ctx: TestServer = .{ .io = io, .listener = &listener };
+    var future = io.async(TestServer.serve, .{&server_ctx});
+
+    const messages = [_]provider.Message{.{ .role = .user, .content = "hi" }};
+    var collector: Collector = .{ .gpa = gpa };
+    defer collector.text.deinit(gpa);
+
+    try streamChat(gpa, io, .{
+        .endpoint = "http://127.0.0.1:48371/v1/chat/completions",
+        .api_key = "test",
+        .model = "m",
+    }, &messages, &collector, Collector.onChunk);
+
+    try std.testing.expectEqualStrings("Hello", collector.text.items);
+    try std.testing.expect(collector.done);
+
+    try future.await(io);
+}

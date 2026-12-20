@@ -123,8 +123,9 @@ test "panels and task controls in desktop state" {
 
 test "streamed deltas fill the desktop timeline" {
     var s: ViewState = .{};
-    s.onDelta("Hel") catch unreachable;
-    try s.onDelta("lo");
+    const sink = s.sink();
+    try sink.on_delta(sink.context, "Hel");
+    try sink.on_delta(sink.context, "lo");
     try std.testing.expectEqual(@as(usize, 1), s.timeline_len);
     try std.testing.expectEqualStrings("Hello", s.timeline[0].text());
 }

@@ -1,0 +1,23 @@
+.zig-cache/
+zig-out/
+.harness/
+.oqvanta/
+
+# Product documents and brand assets stay local; the repository holds code only.
+oqvanta-brand/
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.svg
+*.pdf
+
+# Attachments, briefs and notes sent through chat.
+attachments/
+*.md
+!README.md
+
+# Test output and coverage reports.
+test/
+coverage/
+*.lcov

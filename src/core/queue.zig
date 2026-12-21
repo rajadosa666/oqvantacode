@@ -74,14 +74,17 @@ test "queue push, pop, drain" {
     try q.push(.{ .done = {} });
 
     const first = q.pop() orelse unreachable;
+    defer q.gpa.free(first.delta);
     try std.testing.expectEqualStrings("hi", first.delta);
     const second = q.pop().?;
     try std.testing.expectEqual(Event{ .done = {} }, second);
     try std.testing.expect(q.pop() == null);
 
-    try q.push(.{ .error_msg = try std.fmt.allocPrint(q.gpa, "boom", .{}) });
+    const boom = try std.fmt.allocPrint(q.gpa, "boom", .{});
+    try q.push(.{ .error_msg = boom });
     var batch: std.ArrayList(Event) = .empty;
-    defer batch.deinit(std.testing.allocator);
     try q.drain(&batch);
+    defer q.gpa.free(batch.items[0].error_msg);
+    defer batch.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(usize, 1), batch.items.len);
 }

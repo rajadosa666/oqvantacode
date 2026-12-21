@@ -56,7 +56,7 @@ const WorkerCtx = struct {
 
     fn onState(context: *anyopaque, state: oqvanta.task.State) anyerror!void {
         const self: *WorkerCtx = @ptrCast(@alignCast(context));
-        try self.queue.push(.{ .task_state = @intFromEnum(state) });
+        try self.queue.push(.{ .task_state = @backingInt(state) });
     }
 };
 
@@ -389,7 +389,7 @@ pub fn main(init: std.process.Init) !void {
                     app.appendAssistant(text);
                     alloc.free(text);
                 },
-                .task_state => |state| app.task.state = @enumFromInt(state),
+                .task_state => |state| app.task.state = @fromBackingInt(@intCast(state)),
                 .error_msg => |msg| {
                     app.pushEntry(.info, msg);
                     alloc.free(msg);

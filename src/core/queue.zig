@@ -83,8 +83,8 @@ test "queue push, pop, drain" {
     const boom = try std.fmt.allocPrint(q.gpa, "boom", .{});
     try q.push(.{ .error_msg = boom });
     var batch: std.ArrayList(Event) = .empty;
+    defer batch.deinit(std.testing.allocator);
     try q.drain(&batch);
     defer q.gpa.free(batch.items[0].error_msg);
-    defer batch.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(usize, 1), batch.items.len);
 }

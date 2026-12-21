@@ -36,23 +36,113 @@ fn printRow(win: vaxis.Window, row: u16, footer_row: u16, text: []const u8) void
     _ = win.printSegment(.{ .text = text }, .{ .row_offset = row, .wrap = .none });
 }
 
-fn runPromptBlocking(io: std.Io, alloc: std.mem.Allocator, app: *App) void {
+const WorkerCtx = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    queue: *oqvanta.queue.Queue,
+    endpoint: []u8,
+    api_key: []u8,
+    model: []u8,
+    prompt: []u8,
+
+    fn onDelta(context: *anyopaque, text: []const u8) anyerror!void {
+        const self: *WorkerCtx = @ptrCast(@alignCast(context));
+        const copy = try self.gpa.dupe(u8, text);
+        self.queue.push(.{ .delta = copy }) catch |err| {
+            self.gpa.free(copy);
+            return err;
+        };
+    }
+
+    fn onState(context: *anyopaque, state: oqvanta.task.State) anyerror!void {
+        const self: *WorkerCtx = @ptrCast(@alignCast(context));
+        try self.queue.push(.{ .task_state = @intFromEnum(state) });
+    }
+};
+
+fn runPromptWorker(ctx: *WorkerCtx) anyerror!void {
+    defer {
+        ctx.gpa.free(ctx.endpoint);
+        ctx.gpa.free(ctx.api_key);
+        ctx.gpa.free(ctx.model);
+        ctx.gpa.free(ctx.prompt);
+        ctx.gpa.destroy(ctx);
+    }
+    var task: oqvanta.task.Task = .{};
+    oqvanta.runtime.runPromptWithTools(ctx.gpa, ctx.io, &task, .{
+        .endpoint = ctx.endpoint,
+        .api_key = ctx.api_key,
+        .model = ctx.model,
+    }, ".", ctx.prompt, .{
+        .context = @ptrCast(ctx),
+        .on_delta = WorkerCtx.onDelta,
+        .on_state = WorkerCtx.onState,
+    }) catch |err| {
+        const msg = std.fmt.allocPrint(ctx.gpa, "{s}", .{@errorName(err)}) catch null;
+        if (msg) |m| {
+            ctx.queue.push(.{ .error_msg = m }) catch ctx.gpa.free(m);
+        }
+    };
+    ctx.queue.push(.{ .done = {} }) catch {};
+}
+
+fn startPromptAsync(
+    io: std.Io,
+    alloc: std.mem.Allocator,
+    app: *App,
+    queue: *oqvanta.queue.Queue,
+    future: *?std.Io.Future(anyerror!void),
+) void {
     if (!app.providerConfigured()) {
         app.pushEntry(.info, "provider not configured: e endpoint, l model, k key");
         return;
     }
-    // shortcut: prompt runs synchronously, so the UI waits for the stream;
-    // move it to background work once App state is thread-safe.
-    if (app.task.state != .queued) app.task = .{};
-    oqvanta.runtime.runPromptWithTools(alloc, io, &app.task, .{
-        .endpoint = app.endpoint(),
-        .api_key = app.apiKey(),
-        .model = app.modelName(),
-    }, ".", app.lastPrompt(), app.sink()) catch |err| {
-        app.pushEntry(.info, @errorName(err));
+    if (future.* != null) {
+        app.pushEntry(.info, "prompt already running");
+        return;
+    }
+    const endpoint = alloc.dupe(u8, app.endpoint()) catch {
+        app.pushEntry(.info, "out of memory");
+        return;
     };
+    const api_key = alloc.dupe(u8, app.apiKey()) catch {
+        alloc.free(endpoint);
+        app.pushEntry(.info, "out of memory");
+        return;
+    };
+    const model = alloc.dupe(u8, app.modelName()) catch {
+        alloc.free(endpoint);
+        alloc.free(api_key);
+        app.pushEntry(.info, "out of memory");
+        return;
+    };
+    const prompt = alloc.dupe(u8, app.lastPrompt()) catch {
+        alloc.free(endpoint);
+        alloc.free(api_key);
+        alloc.free(model);
+        app.pushEntry(.info, "out of memory");
+        return;
+    };
+    const ctx = alloc.create(WorkerCtx) catch {
+        alloc.free(endpoint);
+        alloc.free(api_key);
+        alloc.free(model);
+        alloc.free(prompt);
+        app.pushEntry(.info, "out of memory");
+        return;
+    };
+    ctx.* = .{
+        .gpa = alloc,
+        .io = io,
+        .queue = queue,
+        .endpoint = endpoint,
+        .api_key = api_key,
+        .model = model,
+        .prompt = prompt,
+    };
+    if (app.task.state != .queued) app.task = .{};
+    future.* = io.async(runPromptWorker, .{ctx});
 }
-
 fn runCheckBlocking(io: std.Io, alloc: std.mem.Allocator, app: *App) void {
     const command = app.checkCommand();
     if (command.len == 0) {
@@ -202,6 +292,8 @@ fn handleEvent(
     alloc: std.mem.Allocator,
     io: std.Io,
     tty_writer: *std.Io.Writer,
+    queue: *oqvanta.queue.Queue,
+    future: *?std.Io.Future(anyerror!void),
 ) !bool {
     switch (event) {
         .key_press => |key| {
@@ -212,7 +304,7 @@ fn handleEvent(
                     const was_key = app.input_mode == .api_key;
                     const submitted = app.submit();
                     if (submitted == .prompt_ready) {
-                        runPromptBlocking(io, alloc, app);
+                        startPromptAsync(io, alloc, app, queue, future);
                     } else if (was_key and app.apiKey().len > 0) {
                         oqvanta.secrets.saveApiKey(alloc, io, ".", app.apiKey()) catch {};
                     }
@@ -270,13 +362,48 @@ pub fn main(init: std.process.Init) !void {
 
     var running = true;
     var dirty = true;
+    var queue: oqvanta.queue.Queue = .{
+        .mutex = .{ .state = .init(.unlocked) },
+        .io = io,
+        .gpa = alloc,
+    };
+    var future: ?std.Io.Future(anyerror!void) = null;
+    defer {
+        if (future) |*f| {
+            _ = f.cancel(io) catch {};
+            future = null;
+        }
+        queue.deinit();
+    }
     while (running) {
         while (try loop.tryEvent()) |event| {
-            running = try handleEvent(event, &app, &vx, alloc, io, tty.writer());
+            running = try handleEvent(event, &app, &vx, alloc, io, tty.writer(), &queue, &future);
             if (!running) break;
             dirty = true;
         }
         if (!running) break;
+
+        while (queue.pop()) |ev| {
+            switch (ev) {
+                .delta => |text| {
+                    app.appendAssistant(text);
+                    alloc.free(text);
+                },
+                .task_state => |state| app.task.state = @enumFromInt(state),
+                .error_msg => |msg| {
+                    app.pushEntry(.info, msg);
+                    alloc.free(msg);
+                },
+                .done => {
+                    if (future) |*f| {
+                        _ = f.await(io) catch {};
+                        future = null;
+                    }
+                },
+                else => {},
+            }
+            dirty = true;
+        }
 
         if (app.animating()) {
             app.tick(frame_ms);
@@ -293,10 +420,13 @@ pub fn main(init: std.process.Init) !void {
         if (app.animating()) {
             // Timer-driven frames only while a task is actually working.
             try io.sleep(.fromMilliseconds(frame_ms), .real);
+        } else if (future != null) {
+            // Worker is running: poll briefly so its events reach the UI.
+            try io.sleep(.fromMilliseconds(frame_ms), .real);
         } else {
             // No animation: block until a key or resize, then redraw once.
             const event = try loop.nextEvent();
-            running = try handleEvent(event, &app, &vx, alloc, io, tty.writer());
+            running = try handleEvent(event, &app, &vx, alloc, io, tty.writer(), &queue, &future);
             dirty = true;
         }
     }

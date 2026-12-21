@@ -15,7 +15,7 @@ pub const Event = union(enum) {
     done,
 };
 
-const Queue = struct {
+pub const Queue = struct {
     mutex: std.Io.Mutex,
     io: std.Io,
     events: std.ArrayList(Event) = .empty,

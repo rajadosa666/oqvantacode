@@ -67,7 +67,7 @@ const Queue = struct {
 };
 
 test "queue push, pop, drain" {
-    var q: Queue = .{ .mutex = .{}, .io = std.testing.io, .gpa = std.testing.allocator };
+    var q: Queue = .{ .mutex = .{ .state = .init(.unlocked) }, .io = std.testing.io, .gpa = std.testing.allocator };
     defer q.deinit();
 
     try q.push(.{ .delta = try std.fmt.allocPrint(q.gpa, "hi", .{}) });

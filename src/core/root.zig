@@ -13,6 +13,7 @@ pub const runtime = @import("runtime.zig");
 pub const checks = @import("checks.zig");
 pub const project_checks = @import("project_checks.zig");
 pub const secrets = @import("secrets.zig");
+pub const queue = @import("queue.zig");
 
 test {
     _ = task;
@@ -28,4 +29,5 @@ test {
     _ = checks;
     _ = project_checks;
     _ = secrets;
+    _ = queue;
 }

@@ -143,28 +143,66 @@ fn startPromptAsync(
     if (app.task.state != .queued) app.task = .{};
     future.* = io.async(runPromptWorker, .{ctx});
 }
-fn runCheckBlocking(io: std.Io, alloc: std.mem.Allocator, app: *App) void {
+const CheckCtx = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    queue: *oqvanta.queue.Queue,
+    command: []u8,
+};
+
+fn runCheckWorker(ctx: *CheckCtx) anyerror!void {
+    defer {
+        ctx.gpa.free(ctx.command);
+        ctx.gpa.destroy(ctx);
+    }
+    var task: oqvanta.task.Task = .{ .state = .checking };
+    var res = oqvanta.checks.runCheck(ctx.gpa, ctx.io, &task, ".", ctx.command, 120_000) catch |err| {
+        const msg = std.fmt.allocPrint(ctx.gpa, "{s}", .{@errorName(err)}) catch null;
+        if (msg) |m| ctx.queue.push(.{ .error_msg = m }) catch ctx.gpa.free(m);
+        ctx.queue.push(.{ .check_done = {} }) catch {};
+        return;
+    };
+    defer res.deinit(ctx.gpa);
+    ctx.queue.push(.{ .check_finished = .{
+        .passed = res.passed,
+        .exit_code = res.evidence.exit_code,
+    } }) catch {};
+    ctx.queue.push(.{ .check_done = {} }) catch {};
+}
+
+fn startCheckAsync(
+    io: std.Io,
+    alloc: std.mem.Allocator,
+    app: *App,
+    queue: *oqvanta.queue.Queue,
+    check_future: *?std.Io.Future(anyerror!void),
+) void {
     const command = app.checkCommand();
     if (command.len == 0) {
         app.pushEntry(.info, "check command not set (press c)");
         return;
     }
+    if (check_future.* != null) {
+        app.pushEntry(.info, "check already running");
+        return;
+    }
+    const command_copy = alloc.dupe(u8, command) catch {
+        app.pushEntry(.info, "out of memory");
+        return;
+    };
+    const ctx = alloc.create(CheckCtx) catch {
+        alloc.free(command_copy);
+        app.pushEntry(.info, "out of memory");
+        return;
+    };
+    ctx.* = .{ .gpa = alloc, .io = io, .queue = queue, .command = command_copy };
+
     if (app.task.state == .queued or app.task.state == .review or app.task.state == .attention) {
         app.task.transition(.running) catch {};
     }
     if (app.task.state == .running) app.task.transition(.checking) catch {};
-    if (app.task.state != .checking) {
-        app.pushEntry(.info, "task not ready for a check");
-        return;
-    }
-    var res = oqvanta.checks.runCheck(alloc, io, &app.task, ".", command, 120_000) catch |err| {
-        app.pushEntry(.info, @errorName(err));
-        return;
-    };
-    defer res.deinit(alloc);
-    app.pushEntry(.check, if (res.passed) "check passed" else "check failed");
+    check_future.* = io.async(runCheckWorker, .{ctx});
 }
-
 fn draw(vx: *vaxis.Vaxis, app: *const App) !void {
     const win = vx.window();
     win.clear();
@@ -294,6 +332,7 @@ fn handleEvent(
     tty_writer: *std.Io.Writer,
     queue: *oqvanta.queue.Queue,
     future: *?std.Io.Future(anyerror!void),
+    check_future: *?std.Io.Future(anyerror!void),
 ) !bool {
     switch (event) {
         .key_press => |key| {
@@ -317,7 +356,7 @@ fn handleEvent(
             }
             const action = mapKey(key);
             if (key.matches('g', .{})) {
-                runCheckBlocking(io, alloc, app);
+                startCheckAsync(io, alloc, app, queue, check_future);
                 return true;
             }
             if (key.matches('v', .{})) {
@@ -368,16 +407,21 @@ pub fn main(init: std.process.Init) !void {
         .gpa = alloc,
     };
     var future: ?std.Io.Future(anyerror!void) = null;
+    var check_future: ?std.Io.Future(anyerror!void) = null;
     defer {
         if (future) |*f| {
             _ = f.cancel(io) catch {};
             future = null;
         }
+        if (check_future) |*f| {
+            _ = f.cancel(io) catch {};
+            check_future = null;
+        }
         queue.deinit();
     }
     while (running) {
         while (try loop.tryEvent()) |event| {
-            running = try handleEvent(event, &app, &vx, alloc, io, tty.writer(), &queue, &future);
+            running = try handleEvent(event, &app, &vx, alloc, io, tty.writer(), &queue, &future, &check_future);
             if (!running) break;
             dirty = true;
         }
@@ -400,6 +444,13 @@ pub fn main(init: std.process.Init) !void {
                         future = null;
                     }
                 },
+                .check_finished => |res| app.applyCheckResult(res.passed, res.exit_code),
+                .check_done => {
+                    if (check_future) |*f| {
+                        _ = f.await(io) catch {};
+                        check_future = null;
+                    }
+                },
                 else => {},
             }
             dirty = true;
@@ -420,13 +471,13 @@ pub fn main(init: std.process.Init) !void {
         if (app.animating()) {
             // Timer-driven frames only while a task is actually working.
             try io.sleep(.fromMilliseconds(frame_ms), .real);
-        } else if (future != null) {
+        } else if (future != null or check_future != null) {
             // Worker is running: poll briefly so its events reach the UI.
             try io.sleep(.fromMilliseconds(frame_ms), .real);
         } else {
             // No animation: block until a key or resize, then redraw once.
             const event = try loop.nextEvent();
-            running = try handleEvent(event, &app, &vx, alloc, io, tty.writer(), &queue, &future);
+            running = try handleEvent(event, &app, &vx, alloc, io, tty.writer(), &queue, &future, &check_future);
             dirty = true;
         }
     }

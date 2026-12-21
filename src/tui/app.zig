@@ -136,6 +136,23 @@ pub const App = struct {
         self.api_key_len = n;
     }
 
+    /// Records a check result that arrived from the background worker.
+    pub fn applyCheckResult(self: *App, passed: bool, exit_code: ?u8) void {
+        if (self.task.state != .checking) {
+            if (self.task.state == .queued or self.task.state == .attention or self.task.state == .review) {
+                self.task.transition(.running) catch {};
+            }
+            if (self.task.state == .running) self.task.transition(.checking) catch {};
+        }
+        if (self.task.state != .checking) return;
+        const evidence: oqvanta.task.Evidence = .{
+            .command = self.checkCommand(),
+            .exit_code = exit_code orelse 255,
+        };
+        self.task.recordCheck(evidence) catch {};
+        self.pushEntry(.check, if (passed) "check passed" else "check failed");
+    }
+
     /// Marks the task verified only after a recorded passing check, from review.
     pub fn verify(self: *App) void {
         if (self.task.state != .review) return;

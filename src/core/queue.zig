@@ -10,6 +10,7 @@ pub const Event = union(enum) {
     tool_output: []const u8,
     check_started: []const u8,
     check_finished: struct { passed: bool, exit_code: ?u8 },
+    check_done,
     task_state: u8,
     error_msg: []const u8,
     done,

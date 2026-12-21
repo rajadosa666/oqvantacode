@@ -30,6 +30,8 @@ pub const ViewState = struct {
     timeline: [max_timeline]Entry = undefined,
     timeline_len: usize = 0,
     frame: usize = 0,
+    check_buf: [256]u8 = undefined,
+    check_len: usize = 0,
 
     pub fn working(self: *const ViewState) bool {
         return self.task.state == .running or self.task.state == .checking;
@@ -75,6 +77,32 @@ pub const ViewState = struct {
 
     pub fn toggleMotion(self: *ViewState) void {
         self.reduce_motion = !self.reduce_motion;
+    }
+
+    pub fn setCheckCommand(self: *ViewState, text: []const u8) void {
+        const n = @min(text.len, self.check_buf.len);
+        @memcpy(self.check_buf[0..n], text[0..n]);
+        self.check_len = n;
+    }
+
+    pub fn checkCommand(self: *const ViewState) []const u8 {
+        return self.check_buf[0..self.check_len];
+    }
+
+    pub fn applyCheckResult(self: *ViewState, passed: bool, exit_code: ?u8) void {
+        if (self.task.state != .checking) {
+            if (self.task.state == .queued or self.task.state == .attention or self.task.state == .review) {
+                self.task.transition(.running) catch {};
+            }
+            if (self.task.state == .running) self.task.transition(.checking) catch {};
+        }
+        if (self.task.state != .checking) return;
+        const evidence: oqvanta.task.Evidence = .{
+            .command = self.checkCommand(),
+            .exit_code = exit_code orelse 255,
+        };
+        self.task.recordCheck(evidence) catch {};
+        self.pushEntry(.check, if (passed) "check passed" else "check failed");
     }
 
     pub fn statusText(self: *const ViewState) []const u8 {

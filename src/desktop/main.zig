@@ -1,4 +1,5 @@
 //! Desktop MVP: native nanoui window over the shared Oqvanta core.
+//! Prompt and check run on background workers; a thread-safe queue feeds the UI.
 
 const std = @import("std");
 const nanoui = @import("nanoui");
@@ -9,10 +10,88 @@ const ui = nanoui.ui;
 const ViewState = state_mod.ViewState;
 const Panel = state_mod.Panel;
 
+const WorkerCtx = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    queue: *oqvanta.queue.Queue,
+    endpoint: []u8,
+    api_key: []u8,
+    model: []u8,
+    prompt: []u8,
+
+    fn onDelta(context: *anyopaque, text: []const u8) anyerror!void {
+        const self: *WorkerCtx = @ptrCast(@alignCast(context));
+        const copy = try self.gpa.dupe(u8, text);
+        self.queue.push(.{ .delta = copy }) catch |err| {
+            self.gpa.free(copy);
+            return err;
+        };
+    }
+
+    fn onState(context: *anyopaque, state: oqvanta.task.State) anyerror!void {
+        const self: *WorkerCtx = @ptrCast(@alignCast(context));
+        try self.queue.push(.{ .task_state = @backingInt(state) });
+    }
+};
+
+fn runPromptWorker(ctx: *WorkerCtx) anyerror!void {
+    defer {
+        ctx.gpa.free(ctx.endpoint);
+        ctx.gpa.free(ctx.api_key);
+        ctx.gpa.free(ctx.model);
+        ctx.gpa.free(ctx.prompt);
+        ctx.gpa.destroy(ctx);
+    }
+    var task: oqvanta.task.Task = .{};
+    oqvanta.runtime.runPromptWithTools(ctx.gpa, ctx.io, &task, .{
+        .endpoint = ctx.endpoint,
+        .api_key = ctx.api_key,
+        .model = ctx.model,
+    }, ".", ctx.prompt, .{
+        .context = @ptrCast(ctx),
+        .on_delta = WorkerCtx.onDelta,
+        .on_state = WorkerCtx.onState,
+    }) catch |err| {
+        const msg = std.fmt.allocPrint(ctx.gpa, "{s}", .{@errorName(err)}) catch null;
+        if (msg) |m| ctx.queue.push(.{ .error_msg = m }) catch ctx.gpa.free(m);
+    };
+    ctx.queue.push(.{ .done = {} }) catch {};
+}
+
+const CheckCtx = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    queue: *oqvanta.queue.Queue,
+    command: []u8,
+};
+
+fn runCheckWorker(ctx: *CheckCtx) anyerror!void {
+    defer {
+        ctx.gpa.free(ctx.command);
+        ctx.gpa.destroy(ctx);
+    }
+    var task: oqvanta.task.Task = .{ .state = .checking };
+    var res = oqvanta.checks.runCheck(ctx.gpa, ctx.io, &task, ".", ctx.command, 120_000) catch |err| {
+        const msg = std.fmt.allocPrint(ctx.gpa, "{s}", .{@errorName(err)}) catch null;
+        if (msg) |m| ctx.queue.push(.{ .error_msg = m }) catch ctx.gpa.free(m);
+        ctx.queue.push(.{ .check_done = {} }) catch {};
+        return;
+    };
+    defer res.deinit(ctx.gpa);
+    ctx.queue.push(.{ .check_finished = .{
+        .passed = res.passed,
+        .exit_code = res.evidence.exit_code,
+    } }) catch {};
+    ctx.queue.push(.{ .check_done = {} }) catch {};
+}
+
 const Desktop = struct {
     io: std.Io,
     gpa: std.mem.Allocator,
     state: ViewState = .{},
+    queue: oqvanta.queue.Queue = undefined,
+    prompt_future: ?std.Io.Future(anyerror!void) = null,
+    check_future: ?std.Io.Future(anyerror!void) = null,
     prompt_buf: ui.TextBuffer = .{},
     endpoint_buf: ui.TextBuffer = .{},
     model_buf: ui.TextBuffer = .{},
@@ -20,6 +99,15 @@ const Desktop = struct {
     check_buf: ui.TextBuffer = .{},
 
     fn deinit(self: *Desktop) void {
+        if (self.prompt_future) |*f| {
+            _ = f.cancel(self.io) catch {};
+            self.prompt_future = null;
+        }
+        if (self.check_future) |*f| {
+            _ = f.cancel(self.io) catch {};
+            self.check_future = null;
+        }
+        self.queue.deinit();
         self.prompt_buf.deinit();
         self.endpoint_buf.deinit();
         self.model_buf.deinit();
@@ -27,32 +115,34 @@ const Desktop = struct {
         self.check_buf.deinit();
     }
 
-    fn runCheck(self: *Desktop) void {
-        const command = self.check_buf.text();
-        if (command.len == 0) {
-            self.state.pushEntry(.info, "set a check command first");
-            return;
+    fn drainEvents(self: *Desktop) void {
+        while (self.queue.pop()) |ev| {
+            switch (ev) {
+                .delta => |text| {
+                    self.state.appendAssistant(text);
+                    self.gpa.free(text);
+                },
+                .task_state => |st| self.state.task.state = @fromBackingInt(@intCast(st)),
+                .error_msg => |msg| {
+                    self.state.pushEntry(.info, msg);
+                    self.gpa.free(msg);
+                },
+                .done => {
+                    if (self.prompt_future) |*f| {
+                        _ = f.await(self.io) catch {};
+                        self.prompt_future = null;
+                    }
+                },
+                .check_finished => |res| self.state.applyCheckResult(res.passed, res.exit_code),
+                .check_done => {
+                    if (self.check_future) |*f| {
+                        _ = f.await(self.io) catch {};
+                        self.check_future = null;
+                    }
+                },
+                else => {},
+            }
         }
-        if (self.state.task.state == .queued or self.state.task.state == .review or self.state.task.state == .attention) {
-            self.state.task.transition(.running) catch {};
-        }
-        if (self.state.task.state == .running) self.state.task.transition(.checking) catch {};
-        if (self.state.task.state != .checking) {
-            self.state.pushEntry(.info, "task not ready for a check");
-            return;
-        }
-        var res = oqvanta.checks.runCheck(self.gpa, self.io, &self.state.task, ".", command, 120_000) catch |err| {
-            self.state.pushEntry(.info, @errorName(err));
-            return;
-        };
-        defer res.deinit(self.gpa);
-        self.state.pushEntry(.check, if (res.passed) "check passed" else "check failed");
-    }
-
-    fn verify(self: *Desktop) void {
-        if (self.state.task.state != .review) return;
-        const ev = self.state.task.evidence orelse return;
-        self.state.task.markVerified(ev) catch {};
     }
 
     fn tab(self: *Desktop, c: *ui.Context, label: []const u8, panel: Panel) void {
@@ -76,24 +166,87 @@ const Desktop = struct {
             self.state.pushEntry(.info, "provider not configured");
             return;
         }
+        if (self.prompt_future != null) {
+            self.state.pushEntry(.info, "prompt already running");
+            return;
+        }
+
+        const ep = self.gpa.dupe(u8, endpoint) catch return;
+        const mk = self.gpa.dupe(u8, model) catch {
+            self.gpa.free(ep);
+            return;
+        };
+        const api = self.gpa.dupe(u8, key) catch {
+            self.gpa.free(ep);
+            self.gpa.free(mk);
+            return;
+        };
+        const pr = self.gpa.dupe(u8, prompt) catch {
+            self.gpa.free(ep);
+            self.gpa.free(mk);
+            self.gpa.free(api);
+            return;
+        };
+        const ctx = self.gpa.create(WorkerCtx) catch {
+            self.gpa.free(ep);
+            self.gpa.free(mk);
+            self.gpa.free(api);
+            self.gpa.free(pr);
+            return;
+        };
+        ctx.* = .{
+            .gpa = self.gpa,
+            .io = self.io,
+            .queue = &self.queue,
+            .endpoint = ep,
+            .api_key = api,
+            .model = mk,
+            .prompt = pr,
+        };
 
         self.state.pushEntry(.prompt, prompt);
         if (self.state.task.state != .queued) self.state.task = .{};
-        self.state.model = model;
-
-        // shortcut: runs synchronously, so the window waits for the stream;
-        // move it to background work once the view state is thread-safe.
-        oqvanta.runtime.runPromptWithTools(self.gpa, self.io, &self.state.task, .{
-            .endpoint = endpoint,
-            .api_key = key,
-            .model = model,
-        }, ".", prompt, self.state.sink()) catch |err| {
-            self.state.pushEntry(.info, @errorName(err));
-        };
         self.prompt_buf.clear();
+        self.prompt_future = self.io.async(runPromptWorker, .{ctx});
+    }
+
+    fn runCheck(self: *Desktop) void {
+        self.state.setCheckCommand(self.check_buf.text());
+        const command = self.state.checkCommand();
+        if (command.len == 0) {
+            self.state.pushEntry(.info, "set a check command first");
+            return;
+        }
+        if (self.check_future != null) {
+            self.state.pushEntry(.info, "check already running");
+            return;
+        }
+        const copy = self.gpa.dupe(u8, command) catch {
+            self.state.pushEntry(.info, "out of memory");
+            return;
+        };
+        const ctx = self.gpa.create(CheckCtx) catch {
+            self.gpa.free(copy);
+            self.state.pushEntry(.info, "out of memory");
+            return;
+        };
+        ctx.* = .{ .gpa = self.gpa, .io = self.io, .queue = &self.queue, .command = copy };
+
+        if (self.state.task.state == .queued or self.state.task.state == .review or self.state.task.state == .attention) {
+            self.state.task.transition(.running) catch {};
+        }
+        if (self.state.task.state == .running) self.state.task.transition(.checking) catch {};
+        self.check_future = self.io.async(runCheckWorker, .{ctx});
+    }
+
+    fn verify(self: *Desktop) void {
+        if (self.state.task.state != .review) return;
+        const ev = self.state.task.evidence orelse return;
+        self.state.task.markVerified(ev) catch {};
     }
 
     fn view(self: *Desktop, c: *ui.Context) void {
+        self.drainEvents();
         const s = &self.state;
 
         ui.column(c, .{
@@ -210,10 +363,14 @@ const Desktop = struct {
 
 pub fn main(init: std.process.Init) !void {
     var desktop: Desktop = .{ .io = init.io, .gpa = init.gpa };
+    desktop.queue = .{ .mutex = .{ .state = .init(.unlocked) }, .io = init.io, .gpa = init.gpa };
     defer desktop.deinit();
 
     if (oqvanta.project_checks.load(init.gpa, init.io, ".")) |list| {
-        if (list.count > 0) desktop.check_buf.set(list.get(0));
+        if (list.count > 0) {
+            desktop.check_buf.set(list.get(0));
+            desktop.state.setCheckCommand(list.get(0));
+        }
     } else |_| {}
     if (oqvanta.secrets.loadApiKey(init.gpa, init.io, ".")) |key| {
         defer init.gpa.free(key);
